@@ -340,4 +340,41 @@ describe("CartsController (e2e)", () => {
       currency: "UAH",
     });
   });
+
+  it("handles concurrent addCartItem requests atomically without corrupting cart state", async () => {
+    // Remove existing active cart to also test concurrent active cart creation
+    await prisma.cartItem.deleteMany({ where: { cart: { userId } } });
+    await prisma.cart.deleteMany({ where: { userId } });
+
+    const concurrentRequests = Array.from({ length: 5 }, () =>
+      request(app.getHttpServer())
+        .post("/api/v1/cart/items")
+        .set("Authorization", `Bearer ${sessionToken}`)
+        .send({
+          offerId,
+          quantity: 1,
+        }),
+    );
+
+    const responses = await Promise.all(concurrentRequests);
+    for (const res of responses) {
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+    }
+
+    const activeCarts = await prisma.cart.findMany({
+      where: { userId, isActive: true },
+    });
+    expect(activeCarts).toHaveLength(1);
+
+    const cartResponse = await request(app.getHttpServer())
+      .get("/api/v1/cart")
+      .set("Authorization", `Bearer ${sessionToken}`)
+      .expect(200);
+
+    expect(cartResponse.body.items).toHaveLength(1);
+    expect(cartResponse.body.items[0].quantity).toBe(5);
+    expect(cartResponse.body.sum).toBeCloseTo(229.95, 2);
+    expect(cartResponse.body.discountSum).toBe(0);
+  });
 });
