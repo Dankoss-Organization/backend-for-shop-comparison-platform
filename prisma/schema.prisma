@@ -141,6 +141,8 @@ model Cart {
   items       CartItem[] @relation("CartItems")
   user        User       @relation("UserToCart", fields: [userId], references: [id], onDelete: Cascade)
 
+  // Note: Only one active cart per user is enforced via partial unique index
+  // "carts_user_id_active_unique" ON "carts"("user_id") WHERE "isActive" = true
   @@index([userId])
   @@map("carts")
 }
@@ -154,6 +156,7 @@ model CartItem {
   cart     Cart    @relation("CartItems", fields: [cartId], references: [id], onDelete: Cascade)
   offer    Offer   @relation("OfferToCartItem", fields: [offerId], references: [id], onDelete: Cascade)
 
+  @@unique([cartId, offerId])
   @@index([cartId])
   @@index([offerId])
   @@map("cart_items")
