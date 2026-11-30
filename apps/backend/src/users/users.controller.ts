@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Delete,
   Get,
@@ -13,6 +14,7 @@ import {
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
 import {
+  ApiBadRequestResponse,
   ApiBearerAuth,
   ApiBody,
   ApiConsumes,
@@ -24,7 +26,7 @@ import {
 } from "@nestjs/swagger";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { UsersService } from "./users.service";
-import { diskStorage } from "multer";
+import { memoryStorage } from "multer";
 import "multer";
 import { Express } from "express";
 import * as fs from "fs";
@@ -32,6 +34,10 @@ import * as path from "path";
 import { UpdateMeDto } from "./dto/update-me.dto";
 import { UpdatePreferencesDto } from "./dto/update-preferences.dto";
 import { CreateLocationDto } from "./dto/create-location.dto";
+import {
+  validateAvatarFileBuffer,
+  validateAvatarFileMetadata,
+} from "./avatar-file.validator";
 
 @ApiTags("users")
 @Controller("api/v1/users")
@@ -349,6 +355,10 @@ export class UsersController {
       },
     },
   })
+  @ApiBadRequestResponse({
+    description:
+      "Invalid or unsupported avatar file. Only jpg, png, and webp images are allowed (SVG is blocked).",
+  })
   @ApiConsumes("multipart/form-data")
   @ApiBody({
     schema: {
@@ -364,33 +374,37 @@ export class UsersController {
   @Post("me/avatar")
   @UseInterceptors(
     FileInterceptor("file", {
-      storage: diskStorage({
-        destination: (req, file, cb) => {
-          const uploadPath = path.join(process.cwd(), "uploads", "avatars");
-          if (!fs.existsSync(uploadPath))
-            fs.mkdirSync(uploadPath, { recursive: true });
-          cb(null, uploadPath);
-        },
-        filename: (req: any, file, cb) => {
-          const userId = req.user?.id ?? "unknown";
-          const ext = path.extname(file.originalname) || ".png";
-          cb(null, `${userId}${ext}`);
-        },
-      }),
-      fileFilter: (req, file, cb) => {
-        if (!file.mimetype.startsWith("image/")) {
-          return cb(new Error("Only image files are allowed"), false);
+      storage: memoryStorage(),
+      fileFilter: (_req, file, cb) => {
+        try {
+          validateAvatarFileMetadata(file.mimetype, file.originalname);
+          cb(null, true);
+        } catch (error) {
+          cb(error as Error, false);
         }
-        cb(null, true);
       },
       limits: { fileSize: 5 * 1024 * 1024 },
     }),
   )
-  uploadAvatar(
+  async uploadAvatar(
     @Request() req: { user: { id: string } },
     @UploadedFile() file: Express.Multer.File,
   ) {
-    const relPath = `/uploads/avatars/${file.filename}`;
+    if (!file || !file.buffer) {
+      throw new BadRequestException("Avatar file is required");
+    }
+
+    const detectedFormat = validateAvatarFileBuffer(file.buffer);
+    const safeUserId = path
+      .basename(req.user.id)
+      .replace(/[^a-zA-Z0-9_-]/g, "_");
+    const filename = `${safeUserId}.${detectedFormat}`;
+    const uploadDir = path.join(process.cwd(), "uploads", "avatars");
+
+    await fs.promises.mkdir(uploadDir, { recursive: true });
+    await fs.promises.writeFile(path.join(uploadDir, filename), file.buffer);
+
+    const relPath = `/uploads/avatars/${filename}`;
     return this.usersService.uploadUserAvatar(req.user.id, relPath);
   }
 }
