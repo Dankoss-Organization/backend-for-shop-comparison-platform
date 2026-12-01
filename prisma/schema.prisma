@@ -10,6 +10,7 @@ generator docs {
 generator erd {
   provider = "prisma-erd-generator"
   output   = "../docs/db/erd.svg"
+  disabled = "true"
 }
 
 datasource db {
@@ -23,6 +24,9 @@ model User {
   email         String          @unique
   emailVerified Boolean         @default(false)
   image         String?         @map("photo")
+  city          String?
+  healthGoals   Json?           @map("health_goals")
+  lifestyle     Json?
   password      String?
   createdAt     DateTime        @default(now())
   updatedAt     DateTime        @updatedAt
@@ -32,8 +36,26 @@ model User {
   favourites    UserFavourite[]
   sessions      Session[]
   accounts      Account[]
+  locations     UserLocation[]
 
   @@map("users")
+}
+
+model UserLocation {
+  id        String   @id @default(uuid())
+  userId    String
+  label     String?
+  address   String
+  city      String?
+  latitude  Float?
+  longitude Float?
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_locations")
 }
 
 model Session {
@@ -141,6 +163,8 @@ model Cart {
   items       CartItem[] @relation("CartItems")
   user        User       @relation("UserToCart", fields: [userId], references: [id], onDelete: Cascade)
 
+  // Note: Only one active cart per user is enforced via partial unique index
+  // "carts_user_id_active_unique" ON "carts"("user_id") WHERE "isActive" = true
   @@index([userId])
   @@map("carts")
 }
@@ -154,6 +178,7 @@ model CartItem {
   cart     Cart    @relation("CartItems", fields: [cartId], references: [id], onDelete: Cascade)
   offer    Offer   @relation("OfferToCartItem", fields: [offerId], references: [id], onDelete: Cascade)
 
+  @@unique([cartId, offerId])
   @@index([cartId])
   @@index([offerId])
   @@map("cart_items")

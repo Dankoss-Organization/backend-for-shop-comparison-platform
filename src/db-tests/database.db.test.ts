@@ -59,6 +59,59 @@ describe('Prisma Database Unit Tests (Local Test DB)', () => {
       const carts = await prisma.cart.findMany({ where: { userId: user.id } });
       expect(carts.length).toBe(0);
     });
+
+    it('enforces at most one active cart per user while allowing multiple inactive carts', async () => {
+      const user = await prisma.user.create({
+        data: {
+          name: 'Charlie',
+          email: 'charlie@test.local',
+          password: 'secret',
+        },
+      });
+
+      await prisma.cart.create({
+        data: {
+          userId: user.id,
+          isActive: true,
+          sum: new Prisma.Decimal('0'),
+          discountSum: new Prisma.Decimal('0'),
+        },
+      });
+
+      // Second active cart for the same user must fail due to partial unique index
+      await expect(
+        prisma.cart.create({
+          data: {
+            userId: user.id,
+            isActive: true,
+            sum: new Prisma.Decimal('0'),
+            discountSum: new Prisma.Decimal('0'),
+          },
+        }),
+      ).rejects.toThrow();
+
+      // Multiple inactive carts for the same user must still be allowed
+      await prisma.cart.create({
+        data: {
+          userId: user.id,
+          isActive: false,
+          sum: new Prisma.Decimal('10'),
+          discountSum: new Prisma.Decimal('0'),
+        },
+      });
+
+      await prisma.cart.create({
+        data: {
+          userId: user.id,
+          isActive: false,
+          sum: new Prisma.Decimal('20'),
+          discountSum: new Prisma.Decimal('0'),
+        },
+      });
+
+      const carts = await prisma.cart.findMany({ where: { userId: user.id } });
+      expect(carts.length).toBe(3);
+    });
   });
 
   describe('Category and Product cluster', () => {

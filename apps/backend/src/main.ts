@@ -1,6 +1,8 @@
 import * as dotenv from "dotenv";
 dotenv.config();
+import * as express from "express";
 import { NestFactory } from "@nestjs/core";
+import { ValidationPipe } from "@nestjs/common";
 import { WINSTON_MODULE_NEST_PROVIDER } from "nest-winston";
 import { AppModule } from "./app.module";
 import { ApiDocumentationService } from "./shared/api-documentation.service";
@@ -20,10 +22,19 @@ async function bootstrap() {
 
   app.use(cookieParser());
 
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      transform: true,
+    }),
+  );
+
   app.enableCors({
     origin: process.env.CLIENT_URL,
     credentials: true,
   });
+
+  app.use("/auth", express.json());
 
   // Register global guards from DI so they can use providers
   const authGuard = app.get(AuthGuard);
