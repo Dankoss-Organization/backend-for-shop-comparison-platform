@@ -14,12 +14,15 @@ import {
   HealthCheckResponseDto,
   IndexStatsResponseDto,
 } from "./dto/search-result.dto";
-import {
-  SearchAdvancedQueryDto,
-  SearchFilterDto,
-  SearchSortDto,
-} from "./dto/search-filter.dto";
+import { SearchAdvancedQueryDto } from "./dto/search-filter.dto";
 import { SearchAdvancedResultsDto } from "./dto/search-facets.dto";
+import {
+  buildSafeAdvancedFilter,
+  sanitizeRawFilterExpression,
+  validateFacets,
+  validateSortExpression,
+  validateSortFieldAndDirection,
+} from "./search-query.sanitizer";
 
 @ApiTags("search")
 @Controller("api/v1/search")
@@ -52,12 +55,18 @@ export class SearchController {
 
       const limit = query.limit || 20;
       const offset = query.offset || 0;
+      const sanitizedFilter = query.filter
+        ? sanitizeRawFilterExpression(query.filter)
+        : undefined;
+      const validatedSort = query.sort
+        ? [validateSortExpression(query.sort)]
+        : undefined;
 
       const result = await this.meilisearchService.searchProducts(query.q, {
         limit,
         offset,
-        filter: query.filter,
-        sort: query.sort ? [query.sort] : undefined,
+        filter: sanitizedFilter,
+        sort: validatedSort,
       });
 
       const totalPages = Math.ceil(result.totalHits / limit);
@@ -112,52 +121,19 @@ export class SearchController {
       const limit = query.limit || 20;
       const offset = (page - 1) * limit;
 
-      // Build filter string from filter object
-      let filterString = "";
-      if (query.filters) {
-        const conditions: string[] = [];
+      // Build escaped, whitelisted filter expression
+      const filterString = buildSafeAdvancedFilter(query.filters);
 
-        if (query.filters.categoryId) {
-          conditions.push(`categoryId = "${query.filters.categoryId}"`);
-        }
-
-        if (query.filters.brand) {
-          conditions.push(`brand = "${query.filters.brand}"`);
-        }
-
-        if (query.filters.minPrice !== undefined) {
-          conditions.push(`bestPrice >= ${query.filters.minPrice}`);
-        }
-
-        if (query.filters.maxPrice !== undefined) {
-          conditions.push(`bestPrice <= ${query.filters.maxPrice}`);
-        }
-
-        if (query.filters.minDiscount !== undefined) {
-          conditions.push(`discountPercent >= ${query.filters.minDiscount}`);
-        }
-
-        if (query.filters.stores) {
-          const stores = query.filters.stores.split(",").map((s) => `"${s.trim()}"`);
-          conditions.push(`storeNames IN [${stores.join(", ")}]`);
-        }
-
-        if (conditions.length > 0) {
-          filterString = conditions.join(" AND ");
-        }
-      }
-
-      // Build sort array
+      // Build whitelisted sort array
       const sortArray: string[] = [];
       if (query.sort?.field) {
         const direction = query.sort.direction || "asc";
+        validateSortFieldAndDirection(query.sort.field, direction);
         sortArray.push(`${query.sort.field}:${direction}`);
       }
 
-      // Parse facets
-      const facetsToRetrieve = query.facets
-        ? query.facets.split(",").map((f) => f.trim())
-        : ["category", "brand", "storeNames"];
+      // Parse and validate facets against whitelist
+      const facetsToRetrieve = validateFacets(query.facets);
 
       // Perform search
       const result = await this.meilisearchService.advancedSearch(query.q, {
@@ -184,7 +160,9 @@ export class SearchController {
         facets: result.facets,
         priceStats: result.priceStats,
         appliedFilters: {
-          ...(query.filters?.categoryId && { category: query.filters.categoryId }),
+          ...((query.filters?.category || query.filters?.categoryId) && {
+            category: query.filters.category ?? query.filters.categoryId,
+          }),
           ...(query.filters?.brand && { brand: query.filters.brand }),
           ...(query.filters?.minPrice !== undefined && { minPrice: query.filters.minPrice }),
           ...(query.filters?.maxPrice !== undefined && { maxPrice: query.filters.maxPrice }),
