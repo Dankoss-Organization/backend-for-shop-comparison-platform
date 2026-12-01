@@ -1,10 +1,24 @@
-import { Controller, Get, Query, HttpCode, BadRequestException } from "@nestjs/common";
+import {
+  Controller,
+  Get,
+  Query,
+  Param,
+  HttpCode,
+  HttpException,
+  BadRequestException,
+  NotFoundException,
+  InternalServerErrorException,
+  ServiceUnavailableException,
+  GatewayTimeoutException,
+} from "@nestjs/common";
 import {
   ApiTags,
   ApiOperation,
   ApiOkResponse,
   ApiBadRequestResponse,
   ApiInternalServerErrorResponse,
+  ApiServiceUnavailableResponse,
+  ApiGatewayTimeoutResponse,
   ApiQuery,
 } from "@nestjs/swagger";
 import { MeilisearchService } from "./meilisearch.service";
@@ -29,6 +43,53 @@ import {
 export class SearchController {
   constructor(private readonly meilisearchService: MeilisearchService) {}
 
+  private handleSearchError(error: unknown, operation: string): never {
+    if (error instanceof HttpException) {
+      throw error;
+    }
+
+    const err = error as Record<string, any> | undefined;
+    const errorName = typeof err?.name === "string" ? err.name : "";
+    const errorCode =
+      typeof err?.code === "string"
+        ? err.code
+        : typeof err?.cause?.code === "string"
+          ? err.cause.code
+          : "";
+    const errorMsg = error instanceof Error ? error.message : String(error);
+    const httpStatus =
+      typeof err?.httpStatus === "number"
+        ? err.httpStatus
+        : typeof err?.statusCode === "number"
+          ? err.statusCode
+          : undefined;
+
+    if (
+      errorName === "AbortError" ||
+      errorName === "TimeoutError" ||
+      errorCode === "ETIMEDOUT" ||
+      errorCode === "ECONNABORTED" ||
+      /timeout|timed out/i.test(errorMsg)
+    ) {
+      throw new GatewayTimeoutException(`${operation} timed out`);
+    }
+
+    if (
+      errorName === "MeiliSearchCommunicationError" ||
+      errorCode === "ECONNREFUSED" ||
+      errorCode === "ENOTFOUND" ||
+      errorCode === "EHOSTUNREACH" ||
+      httpStatus === 502 ||
+      httpStatus === 503
+    ) {
+      throw new ServiceUnavailableException(
+        `${operation} failed: search service is unavailable`,
+      );
+    }
+
+    throw new InternalServerErrorException(`${operation} failed: ${errorMsg}`);
+  }
+
   @Get()
   @HttpCode(200)
   @ApiOperation({
@@ -44,6 +105,12 @@ export class SearchController {
   })
   @ApiInternalServerErrorResponse({
     description: "Search service error",
+  })
+  @ApiServiceUnavailableResponse({
+    description: "Search service unavailable",
+  })
+  @ApiGatewayTimeoutResponse({
+    description: "Search service timeout",
   })
   async searchProducts(
     @Query() query: SearchProductsQueryDto,
@@ -84,11 +151,7 @@ export class SearchController {
         page,
       };
     } catch (error) {
-      if (error instanceof BadRequestException) {
-        throw error;
-      }
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      throw new BadRequestException(`Search failed: ${errorMsg}`);
+      this.handleSearchError(error, "Search");
     }
   }
 
@@ -108,6 +171,12 @@ export class SearchController {
   })
   @ApiInternalServerErrorResponse({
     description: "Search service error",
+  })
+  @ApiServiceUnavailableResponse({
+    description: "Search service unavailable",
+  })
+  @ApiGatewayTimeoutResponse({
+    description: "Search service timeout",
   })
   async advancedSearch(
     @Query() query: SearchAdvancedQueryDto,
@@ -175,11 +244,7 @@ export class SearchController {
 
       return response;
     } catch (error) {
-      if (error instanceof BadRequestException) {
-        throw error;
-      }
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      throw new BadRequestException(`Advanced search failed: ${errorMsg}`);
+      this.handleSearchError(error, "Advanced search");
     }
   }
 
@@ -226,11 +291,7 @@ export class SearchController {
         query: query.q,
       };
     } catch (error) {
-      if (error instanceof BadRequestException) {
-        throw error;
-      }
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      throw new BadRequestException(`Suggestions failed: ${errorMsg}`);
+      this.handleSearchError(error, "Suggestions");
     }
   }
 
@@ -269,11 +330,15 @@ export class SearchController {
     description: "Failed to retrieve statistics",
   })
   async getStats(): Promise<IndexStatsResponseDto> {
-    const stats = await this.meilisearchService.getIndexStats();
-    return {
-      ...stats,
-      timestamp: Date.now(),
-    };
+    try {
+      const stats = await this.meilisearchService.getIndexStats();
+      return {
+        ...stats,
+        timestamp: Date.now(),
+      };
+    } catch (error) {
+      this.handleSearchError(error, "Index statistics");
+    }
   }
 
   @Get("task/:taskId")
@@ -305,12 +370,21 @@ export class SearchController {
   @ApiBadRequestResponse({
     description: "Invalid task ID",
   })
-  async getTaskStatus(taskId: number) {
+  async getTaskStatus(@Param("taskId") taskId: number) {
+    const parsedTaskId = Number(taskId);
+    if (!Number.isInteger(parsedTaskId) || parsedTaskId < 0) {
+      throw new BadRequestException("Invalid task ID");
+    }
+
     try {
-      const task = await this.meilisearchService.getTaskStatus(Number(taskId));
+      const task = await this.meilisearchService.getTaskStatus(parsedTaskId);
       return task;
     } catch (error) {
-      throw new BadRequestException(`Invalid task ID or task not found`);
+      const err = error as Record<string, any> | undefined;
+      if (err?.code === "task_not_found" || err?.httpStatus === 404) {
+        throw new NotFoundException(`Task '${parsedTaskId}' not found`);
+      }
+      this.handleSearchError(error, "Task status lookup");
     }
   }
 }
