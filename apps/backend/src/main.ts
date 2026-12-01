@@ -1,6 +1,5 @@
 import * as dotenv from "dotenv";
 dotenv.config();
-import * as express from "express";
 import { NestFactory } from "@nestjs/core";
 import { ValidationPipe } from "@nestjs/common";
 import { WINSTON_MODULE_NEST_PROVIDER } from "nest-winston";
@@ -13,7 +12,6 @@ import cookieParser from "cookie-parser";
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     bufferLogs: true,
-    bodyParser: false,
   });
 
   app.useLogger(app.get(WINSTON_MODULE_NEST_PROVIDER));
@@ -33,8 +31,6 @@ async function bootstrap() {
     origin: process.env.CLIENT_URL,
     credentials: true,
   });
-
-  app.use("/auth", express.json());
 
   // Register global guards from DI so they can use providers
   const authGuard = app.get(AuthGuard);
