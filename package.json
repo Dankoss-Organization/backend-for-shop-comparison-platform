@@ -77,16 +77,25 @@
     "zod": "^4.6.6"
   },
   "overrides": {
+    "@jest/reporters": {
+      "glob": "^14.0.6"
+    },
+    "@nestjs/cli": {
+      "glob": "^14.0.6"
+    },
     "@opentelemetry/api": "^1.9.0",
     "brace-expansion": "^2.1.7",
     "cross-spawn": "^7.1.0",
     "effect": "^3.22.1",
-    "glob@10": "^14.0.6",
-    "glob@13": "^14.0.6",
+    "jest": {
+      "glob": "^14.0.6"
+    },
     "katex": "^0.18.2",
-    "minimatch@9": "^11.0.8",
-    "minimatch@10": "^11.0.8",
     "qs": "^6.16.1",
+    "test-exclude": {
+      "glob": "^14.0.6",
+      "minimatch": "^11.0.8"
+    },
     "tmp": "^0.2.6",
     "uuid": "^11.1.1"
   },
