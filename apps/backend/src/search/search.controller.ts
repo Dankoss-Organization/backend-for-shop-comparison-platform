@@ -1,10 +1,24 @@
-import { Controller, Get, Query, HttpCode, BadRequestException } from "@nestjs/common";
+import {
+  Controller,
+  Get,
+  Query,
+  Param,
+  HttpCode,
+  HttpException,
+  BadRequestException,
+  NotFoundException,
+  InternalServerErrorException,
+  ServiceUnavailableException,
+  GatewayTimeoutException,
+} from "@nestjs/common";
 import {
   ApiTags,
   ApiOperation,
   ApiOkResponse,
   ApiBadRequestResponse,
   ApiInternalServerErrorResponse,
+  ApiServiceUnavailableResponse,
+  ApiGatewayTimeoutResponse,
   ApiQuery,
 } from "@nestjs/swagger";
 import { MeilisearchService } from "./meilisearch.service";
@@ -14,17 +28,67 @@ import {
   HealthCheckResponseDto,
   IndexStatsResponseDto,
 } from "./dto/search-result.dto";
-import {
-  SearchAdvancedQueryDto,
-  SearchFilterDto,
-  SearchSortDto,
-} from "./dto/search-filter.dto";
+import { SearchAdvancedQueryDto } from "./dto/search-filter.dto";
 import { SearchAdvancedResultsDto } from "./dto/search-facets.dto";
+import {
+  buildSafeAdvancedFilter,
+  sanitizeRawFilterExpression,
+  validateFacets,
+  validateSortExpression,
+  validateSortFieldAndDirection,
+} from "./search-query.sanitizer";
 
 @ApiTags("search")
 @Controller("api/v1/search")
 export class SearchController {
   constructor(private readonly meilisearchService: MeilisearchService) {}
+
+  private handleSearchError(error: unknown, operation: string): never {
+    if (error instanceof HttpException) {
+      throw error;
+    }
+
+    const err = error as Record<string, any> | undefined;
+    const errorName = typeof err?.name === "string" ? err.name : "";
+    const errorCode =
+      typeof err?.code === "string"
+        ? err.code
+        : typeof err?.cause?.code === "string"
+          ? err.cause.code
+          : "";
+    const errorMsg = error instanceof Error ? error.message : String(error);
+    const httpStatus =
+      typeof err?.httpStatus === "number"
+        ? err.httpStatus
+        : typeof err?.statusCode === "number"
+          ? err.statusCode
+          : undefined;
+
+    if (
+      errorName === "AbortError" ||
+      errorName === "TimeoutError" ||
+      errorCode === "ETIMEDOUT" ||
+      errorCode === "ECONNABORTED" ||
+      /timeout|timed out/i.test(errorMsg)
+    ) {
+      throw new GatewayTimeoutException(`${operation} timed out`);
+    }
+
+    if (
+      errorName === "MeiliSearchCommunicationError" ||
+      errorCode === "ECONNREFUSED" ||
+      errorCode === "ENOTFOUND" ||
+      errorCode === "EHOSTUNREACH" ||
+      httpStatus === 502 ||
+      httpStatus === 503
+    ) {
+      throw new ServiceUnavailableException(
+        `${operation} failed: search service is unavailable`,
+      );
+    }
+
+    throw new InternalServerErrorException(`${operation} failed: ${errorMsg}`);
+  }
 
   @Get()
   @HttpCode(200)
@@ -42,6 +106,12 @@ export class SearchController {
   @ApiInternalServerErrorResponse({
     description: "Search service error",
   })
+  @ApiServiceUnavailableResponse({
+    description: "Search service unavailable",
+  })
+  @ApiGatewayTimeoutResponse({
+    description: "Search service timeout",
+  })
   async searchProducts(
     @Query() query: SearchProductsQueryDto,
   ): Promise<SearchResultsDto> {
@@ -52,12 +122,18 @@ export class SearchController {
 
       const limit = query.limit || 20;
       const offset = query.offset || 0;
+      const sanitizedFilter = query.filter
+        ? sanitizeRawFilterExpression(query.filter)
+        : undefined;
+      const validatedSort = query.sort
+        ? [validateSortExpression(query.sort)]
+        : undefined;
 
       const result = await this.meilisearchService.searchProducts(query.q, {
         limit,
         offset,
-        filter: query.filter,
-        sort: query.sort ? [query.sort] : undefined,
+        filter: sanitizedFilter,
+        sort: validatedSort,
       });
 
       const totalPages = Math.ceil(result.totalHits / limit);
@@ -75,11 +151,7 @@ export class SearchController {
         page,
       };
     } catch (error) {
-      if (error instanceof BadRequestException) {
-        throw error;
-      }
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      throw new BadRequestException(`Search failed: ${errorMsg}`);
+      this.handleSearchError(error, "Search");
     }
   }
 
@@ -100,6 +172,12 @@ export class SearchController {
   @ApiInternalServerErrorResponse({
     description: "Search service error",
   })
+  @ApiServiceUnavailableResponse({
+    description: "Search service unavailable",
+  })
+  @ApiGatewayTimeoutResponse({
+    description: "Search service timeout",
+  })
   async advancedSearch(
     @Query() query: SearchAdvancedQueryDto,
   ): Promise<SearchAdvancedResultsDto> {
@@ -112,52 +190,19 @@ export class SearchController {
       const limit = query.limit || 20;
       const offset = (page - 1) * limit;
 
-      // Build filter string from filter object
-      let filterString = "";
-      if (query.filters) {
-        const conditions: string[] = [];
+      // Build escaped, whitelisted filter expression
+      const filterString = buildSafeAdvancedFilter(query.filters);
 
-        if (query.filters.categoryId) {
-          conditions.push(`categoryId = "${query.filters.categoryId}"`);
-        }
-
-        if (query.filters.brand) {
-          conditions.push(`brand = "${query.filters.brand}"`);
-        }
-
-        if (query.filters.minPrice !== undefined) {
-          conditions.push(`bestPrice >= ${query.filters.minPrice}`);
-        }
-
-        if (query.filters.maxPrice !== undefined) {
-          conditions.push(`bestPrice <= ${query.filters.maxPrice}`);
-        }
-
-        if (query.filters.minDiscount !== undefined) {
-          conditions.push(`discountPercent >= ${query.filters.minDiscount}`);
-        }
-
-        if (query.filters.stores) {
-          const stores = query.filters.stores.split(",").map((s) => `"${s.trim()}"`);
-          conditions.push(`storeNames IN [${stores.join(", ")}]`);
-        }
-
-        if (conditions.length > 0) {
-          filterString = conditions.join(" AND ");
-        }
-      }
-
-      // Build sort array
+      // Build whitelisted sort array
       const sortArray: string[] = [];
       if (query.sort?.field) {
         const direction = query.sort.direction || "asc";
+        validateSortFieldAndDirection(query.sort.field, direction);
         sortArray.push(`${query.sort.field}:${direction}`);
       }
 
-      // Parse facets
-      const facetsToRetrieve = query.facets
-        ? query.facets.split(",").map((f) => f.trim())
-        : ["category", "brand", "storeNames"];
+      // Parse and validate facets against whitelist
+      const facetsToRetrieve = validateFacets(query.facets);
 
       // Perform search
       const result = await this.meilisearchService.advancedSearch(query.q, {
@@ -184,7 +229,9 @@ export class SearchController {
         facets: result.facets,
         priceStats: result.priceStats,
         appliedFilters: {
-          ...(query.filters?.categoryId && { category: query.filters.categoryId }),
+          ...((query.filters?.category || query.filters?.categoryId) && {
+            category: query.filters.category ?? query.filters.categoryId,
+          }),
           ...(query.filters?.brand && { brand: query.filters.brand }),
           ...(query.filters?.minPrice !== undefined && { minPrice: query.filters.minPrice }),
           ...(query.filters?.maxPrice !== undefined && { maxPrice: query.filters.maxPrice }),
@@ -197,11 +244,7 @@ export class SearchController {
 
       return response;
     } catch (error) {
-      if (error instanceof BadRequestException) {
-        throw error;
-      }
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      throw new BadRequestException(`Advanced search failed: ${errorMsg}`);
+      this.handleSearchError(error, "Advanced search");
     }
   }
 
@@ -248,11 +291,7 @@ export class SearchController {
         query: query.q,
       };
     } catch (error) {
-      if (error instanceof BadRequestException) {
-        throw error;
-      }
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      throw new BadRequestException(`Suggestions failed: ${errorMsg}`);
+      this.handleSearchError(error, "Suggestions");
     }
   }
 
@@ -291,11 +330,15 @@ export class SearchController {
     description: "Failed to retrieve statistics",
   })
   async getStats(): Promise<IndexStatsResponseDto> {
-    const stats = await this.meilisearchService.getIndexStats();
-    return {
-      ...stats,
-      timestamp: Date.now(),
-    };
+    try {
+      const stats = await this.meilisearchService.getIndexStats();
+      return {
+        ...stats,
+        timestamp: Date.now(),
+      };
+    } catch (error) {
+      this.handleSearchError(error, "Index statistics");
+    }
   }
 
   @Get("task/:taskId")
@@ -327,12 +370,21 @@ export class SearchController {
   @ApiBadRequestResponse({
     description: "Invalid task ID",
   })
-  async getTaskStatus(taskId: number) {
+  async getTaskStatus(@Param("taskId") taskId: number) {
+    const parsedTaskId = Number(taskId);
+    if (!Number.isInteger(parsedTaskId) || parsedTaskId < 0) {
+      throw new BadRequestException("Invalid task ID");
+    }
+
     try {
-      const task = await this.meilisearchService.getTaskStatus(Number(taskId));
+      const task = await this.meilisearchService.getTaskStatus(parsedTaskId);
       return task;
     } catch (error) {
-      throw new BadRequestException(`Invalid task ID or task not found`);
+      const err = error as Record<string, any> | undefined;
+      if (err?.code === "task_not_found" || err?.httpStatus === 404) {
+        throw new NotFoundException(`Task '${parsedTaskId}' not found`);
+      }
+      this.handleSearchError(error, "Task status lookup");
     }
   }
 }
