@@ -50,8 +50,10 @@ describe("AuthService - Security Endpoints", () => {
               update: jest.fn(),
             },
             session: {
+              findUnique: jest.fn(),
               findMany: jest.fn(),
               delete: jest.fn(),
+              deleteMany: jest.fn(),
               upsert: jest.fn(),
             },
           },
@@ -65,6 +67,49 @@ describe("AuthService - Security Endpoints", () => {
 
     authService = module.get<AuthService>(AuthService);
     prismaService = module.get<PrismaService>(PrismaService);
+  });
+
+  describe("getUserBySessionToken", () => {
+    it("should return user for a valid non-expired session", async () => {
+      (prismaService.session.findUnique as jest.Mock).mockResolvedValue(
+        mockSession,
+      );
+      (prismaService.user.findUnique as jest.Mock).mockResolvedValue(mockUser);
+
+      const result = await authService.getUserBySessionToken(mockSession.token);
+
+      expect(result).toEqual(mockUser);
+      expect(prismaService.session.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it("should reject and delete an expired session", async () => {
+      const expiredSession = {
+        ...mockSession,
+        expiresAt: new Date(Date.now() - 1000),
+      };
+      (prismaService.session.findUnique as jest.Mock).mockResolvedValue(
+        expiredSession,
+      );
+      (prismaService.session.deleteMany as jest.Mock).mockResolvedValue({
+        count: 1,
+      });
+
+      const result = await authService.getUserBySessionToken(mockSession.token);
+
+      expect(result).toBeNull();
+      expect(prismaService.session.deleteMany).toHaveBeenCalledWith({
+        where: { id: expiredSession.id },
+      });
+      expect(prismaService.user.findUnique).not.toHaveBeenCalled();
+    });
+
+    it("should return null when session does not exist", async () => {
+      (prismaService.session.findUnique as jest.Mock).mockResolvedValue(null);
+
+      const result = await authService.getUserBySessionToken("missing-token");
+
+      expect(result).toBeNull();
+    });
   });
 
   describe("changePassword", () => {

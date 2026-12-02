@@ -119,10 +119,16 @@ export class AuthService {
     return this.prisma.session.deleteMany({ where: { token } });
   }
 
-  /** Find a user by session token */
+  /** Find a user by active (non-expired) session token */
   async getUserBySessionToken(token: string) {
     const session = await this.prisma.session.findUnique({ where: { token } });
     if (!session) return null;
+
+    if (!session.expiresAt || session.expiresAt.getTime() <= Date.now()) {
+      await this.prisma.session.deleteMany({ where: { id: session.id } });
+      return null;
+    }
+
     const user = await this.prisma.user.findUnique({
       where: { id: session.userId },
     });
