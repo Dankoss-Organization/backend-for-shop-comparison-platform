@@ -13,52 +13,81 @@ const makeMockQueue = () => ({
   getClient: () => null,
 });
 
+export function isTestEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const appEnv = (env.APP_ENV ?? env.NODE_ENV ?? "").trim().toLowerCase();
+  return appEnv === "test";
+}
+
+export function resolveQueueRedisOptions(config: ConfigService) {
+  const redisUrl = config.get<string>("REDIS_URL")?.trim();
+  if (!redisUrl) {
+    throw new Error(
+      "REDIS_URL is not configured. Refusing to start without a Redis connection.",
+    );
+  }
+
+  return buildRedisOptionsFromUrl(redisUrl);
+}
+
+export function buildQueueModuleImports(env: NodeJS.ProcessEnv = process.env) {
+  const imports: any[] = [ConfigModule];
+
+  // Only skip BullMQ setup in test environments; non-test environments require Redis.
+  if (!isTestEnvironment(env)) {
+    imports.push(
+      BullModule.forRootAsync({
+        imports: [ConfigModule],
+        useFactory: (config: ConfigService) => ({
+          connection: resolveQueueRedisOptions(config),
+        }),
+        inject: [ConfigService],
+      }),
+    );
+
+    imports.push(
+      BullModule.registerQueue({
+        name: PRODUCT_SYNC_QUEUE,
+      }),
+    );
+
+    imports.push(
+      BullModule.registerQueue({
+        name: PRODUCT_ANALYTICS_QUEUE,
+      }),
+    );
+  }
+
+  return imports;
+}
+
+export function buildQueueModuleProviders(
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const providers: any[] = [
+    ProductSyncQueueService,
+    ProductAnalyticsQueueService,
+  ];
+
+  // Mock queues are strictly restricted to test environments.
+  if (isTestEnvironment(env)) {
+    providers.push({
+      provide: `BullQueue_${PRODUCT_SYNC_QUEUE}`,
+      useValue: makeMockQueue(),
+    });
+    providers.push({
+      provide: `BullQueue_${PRODUCT_ANALYTICS_QUEUE}`,
+      useValue: makeMockQueue(),
+    });
+  }
+
+  return providers;
+}
+
 @Module({
-  imports: (() => {
-    const imports: any[] = [ConfigModule];
-    const appEnv = process.env.APP_ENV ?? process.env.NODE_ENV;
-    const redisUrl = process.env.REDIS_URL;
-
-    // In test environment or when REDIS_URL is not provided, skip BullMQ setup
-    if (appEnv !== "test" && redisUrl) {
-      imports.push(
-        BullModule.forRootAsync({
-          imports: [ConfigModule],
-          useFactory: async (config: ConfigService) => {
-            const redis = config.get<string>("REDIS_URL");
-            return { connection: buildRedisOptionsFromUrl(redis as string) };
-          },
-          inject: [ConfigService],
-        }),
-      );
-
-      imports.push(
-        BullModule.registerQueue({
-          name: PRODUCT_SYNC_QUEUE,
-        }),
-      );
-
-      imports.push(
-        BullModule.registerQueue({
-          name: PRODUCT_ANALYTICS_QUEUE,
-        }),
-      );
-    }
-
-    return imports;
-  })(),
-  providers: (() => {
-    const providers: any[] = [ProductSyncQueueService, ProductAnalyticsQueueService];
-    const appEnv = process.env.APP_ENV ?? process.env.NODE_ENV;
-    const redisUrl = process.env.REDIS_URL;
-
-    if (appEnv === "test" || !redisUrl) {
-      providers.push({ provide: `BullQueue_${PRODUCT_SYNC_QUEUE}`, useValue: makeMockQueue() });
-      providers.push({ provide: `BullQueue_${PRODUCT_ANALYTICS_QUEUE}`, useValue: makeMockQueue() });
-    }
-
-    return providers;
-  })(),
+  imports: buildQueueModuleImports(),
+  providers: buildQueueModuleProviders(),
   exports: [ProductSyncQueueService, ProductAnalyticsQueueService],
 })
 export class QueueModule {}
