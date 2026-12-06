@@ -4,9 +4,11 @@ Search is the NestJS boundary around Meilisearch in this codebase. It owns the m
 
 ## What Lives Here
 
-- [apps/backend/src/search/meilisearch.module.ts](../apps/backend/src/search/meilisearch.module.ts) wires the controller and service into NestJS.
-- [apps/backend/src/search/meilisearch.service.ts](../apps/backend/src/search/meilisearch.service.ts) creates the Meilisearch client, initializes the index, and executes search operations.
-- [apps/backend/src/search/search.controller.ts](../apps/backend/src/search/search.controller.ts) exposes the HTTP endpoints.
+- [apps/backend/src/search/meilisearch.module.ts](../apps/backend/src/search/meilisearch.module.ts) wires the controller and services into NestJS.
+- [apps/backend/src/search/meilisearch.service.ts](../apps/backend/src/search/meilisearch.service.ts) creates the Meilisearch client, initializes the index, and executes search and batch document operations.
+- [apps/backend/src/search/search-reindex.service.ts](../apps/backend/src/search/search-reindex.service.ts) implements batched full/incremental reindexing and stale-document pruning.
+- [apps/backend/src/search/search.controller.ts](../apps/backend/src/search/search.controller.ts) exposes the HTTP endpoints, including the admin-only reindex trigger.
+- [apps/backend/src/scripts/reindex-search.ts](../apps/backend/src/scripts/reindex-search.ts) provides a CLI entry point for manual or post-parser reindexing.
 - [apps/backend/src/search/dto/search-query.dto.ts](../apps/backend/src/search/dto/search-query.dto.ts) and [apps/backend/src/search/dto/search-filter.dto.ts](../apps/backend/src/search/dto/search-filter.dto.ts) define query validation and transformation.
 - [apps/backend/src/search/dto/search-facets.dto.ts](../apps/backend/src/search/dto/search-facets.dto.ts) defines the faceted search response.
 - [apps/backend/src/search/types/meilisearch.types.ts](../apps/backend/src/search/types/meilisearch.types.ts) defines the indexed document shape and task metadata.
@@ -61,8 +63,11 @@ The Search module currently relies on a small set of environment variables.
 | ------------------------ | -------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `MEILISEARCH_HOST`       | No       | `http://127.0.0.1:7700` in local development | Meilisearch base URL. If unset, the service logs a warning and uses the local fallback.         |
 | `MEILISEARCH_API_KEY`    | No       | unset                                        | API key used when the Meilisearch instance is protected.                                        |
-| `MEILISEARCH_INDEX_NAME` | No       | `products`                                   | Target index name used by the service and worker.                                               |
-| `APP_ENV` / `NODE_ENV`   | No       | unset                                        | If either resolves to `test`, the service disables Meilisearch initialization and client calls. |
+| `MEILISEARCH_INDEX_NAME`        | No       | `products`                                   | Target index name used by the service and worker.                                               |
+| `APP_ENV` / `NODE_ENV`          | No       | unset                                        | If either resolves to `test`, the service disables Meilisearch initialization and client calls. |
+| `SEARCH_REINDEX_CRON`           | No       | `0 4 * * *`                                  | Cron schedule (UTC) for the automatic daily incremental reindex after the parser run.           |
+| `SEARCH_REINDEX_ENABLED`        | No       | `true`                                       | Set to `false` to disable automatic daily reindex scheduling.                                   |
+| `SEARCH_REINDEX_LOOKBACK_HOURS` | No       | `24`                                         | Lookback window (hours) used by the scheduled incremental reindex.                              |
 
 Important behavior:
 
@@ -75,7 +80,7 @@ Important behavior:
 The service applies the following settings during initialization:
 
 - `searchableAttributes`: `canonicalName`, `brand`, `description`, `category`
-- `filterableAttributes`: `category`, `categoryId`, `brand`, `storeNames`, `bestPrice`, `currency`
+- `filterableAttributes`: `category`, `categoryId`, `brand`, `storeNames`, `bestPrice`, `discountPercent`, `currency`
 - `sortableAttributes`: `bestPrice`, `discountPercent`, `updatedAt`
 - `typoTolerance`: enabled, with `oneTypo = 5` and `twoTypos = 9`
 - `pagination.maxTotalHits`: `10000`
@@ -93,6 +98,7 @@ The search controller exposes the following endpoints under `api/v1/search`:
 | `GET /api/v1/search/suggestions` | Prefix-based suggestions built from search results.                           |
 | `GET /api/v1/search/health`      | Health check for the Meilisearch connection.                                  |
 | `GET /api/v1/search/stats`       | Index statistics and current indexing state.                                  |
+| `POST /api/v1/search/reindex`    | Admin-only bulk or incremental catalog reindex (`@Roles("admin")`).           |
 
 ### Basic Search
 
@@ -130,6 +136,67 @@ Key fields used by the current configuration are:
 - `canonicalName`, `brand`, `description`, and `category` for full-text matching
 - `categoryId`, `storeNames`, `bestPrice`, and `currency` for filtering
 - `bestPrice`, `discountPercent`, and `updatedAt` for sorting
+
+## Bulk & Incremental Reindexing
+
+Single-product sync (`POST /api/v1/products/:id/sync`) only updates one product at a time. To keep the full catalog synchronized and remove products deleted from PostgreSQL, use the bulk reindex pipeline in `SearchReindexService`.
+
+### How It Works
+
+1. **Batched cursor pagination:** Reads products from PostgreSQL ordered by `id` in batches (default `1000`, configurable up to `5000`) with category and offer pricing data.
+2. **Batch upsert:** Maps each batch to `MeilisearchProduct` documents and sends them via `index.addDocuments(documents, { primaryKey: "id" })`.
+3. **Incremental mode (`updatedAt`):** When `since` (or `mode: "incremental"`) is provided, only products whose own `updatedAt >= since` **or** that have any offer with `updatedAt >= since` are fetched and reindexed.
+4. **Deleted product cleanup:**
+   - During reindexing (enabled by default via `pruneDeleted: true`), `SearchReindexService.pruneDeletedProducts()` fetches all document IDs from Meilisearch, compares them against existing PostgreSQL `Product.id` rows, and deletes stale IDs in batches via `index.deleteDocuments(...)`.
+   - During single-product sync (`ProductSyncProcessor`), if `ProductsService.getProductCard()` throws `NotFoundException`, the worker removes that product ID from Meilisearch via `deleteProduct()`.
+
+### Admin-Only HTTP Trigger
+
+Requires an authenticated user with the `admin` role (`@Roles("admin")`):
+
+```bash
+# Full catalog reindex (default batchSize=1000, pruneDeleted=true)
+curl -X POST http://localhost:3000/api/v1/search/reindex \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+
+# Incremental reindex for products/offers updated since a timestamp
+curl -X POST http://localhost:3000/api/v1/search/reindex \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "mode": "incremental",
+    "since": "2026-12-05T00:00:00.000Z",
+    "batchSize": 1000,
+    "pruneDeleted": true
+  }'
+```
+
+### CLI Script
+
+Run directly from the repository root (or as the final step of the daily parser pipeline):
+
+```bash
+# Full reindex
+npm run search:reindex
+
+# Incremental reindex (defaults to last 24 hours)
+npm run search:reindex:incremental
+
+# Custom timestamp, batch size, or skip stale deletion
+npm run search:reindex -- --since=2026-12-05T00:00:00.000Z --batch-size=500
+npm run search:reindex -- --no-prune
+```
+
+### Automatic Daily Trigger
+
+On startup (outside `test` environments), `ProductSyncQueueService` registers a repeatable BullMQ job scheduler (`daily-search-reindex`) on the `product-sync` queue:
+
+- **Default schedule:** `0 4 * * *` (04:00 UTC daily, after the daily parser run), configurable via `SEARCH_REINDEX_CRON`.
+- **Default mode:** `incremental` with a 24-hour lookback (`SEARCH_REINDEX_LOOKBACK_HOURS`) and `pruneDeleted: true`.
+- **Disable if needed:** set `SEARCH_REINDEX_ENABLED=false`.
+- The queue worker (`ProductSyncProcessor`) picks up `reindex-products` jobs and executes `SearchReindexService.reindexProducts()`.
 
 ## Operational Notes
 
