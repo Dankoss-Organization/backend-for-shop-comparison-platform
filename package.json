@@ -23,6 +23,8 @@
     "docs:db": "prisma generate && ts-node apps/backend/src/scripts/generate-db-docs-index.ts",
     "docs:build": "npm run docs:db && npm run docs:api",
     "docs": "npm run docs:build",
+    "search:reindex": "ts-node -P apps/backend/tsconfig.app.json apps/backend/src/scripts/reindex-search.ts",
+    "search:reindex:incremental": "ts-node -P apps/backend/tsconfig.app.json apps/backend/src/scripts/reindex-search.ts --incremental",
     "prisma:generate": "prisma generate",
     "prisma:studio": "prisma studio",
     "prisma:migrate": "prisma migrate dev"

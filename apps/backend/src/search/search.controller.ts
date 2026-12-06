@@ -1,6 +1,8 @@
 import {
   Controller,
   Get,
+  Post,
+  Body,
   Query,
   Param,
   HttpCode,
@@ -13,15 +15,24 @@ import {
 } from "@nestjs/common";
 import {
   ApiTags,
+  ApiBearerAuth,
   ApiOperation,
   ApiOkResponse,
   ApiBadRequestResponse,
+  ApiForbiddenResponse,
+  ApiUnauthorizedResponse,
   ApiInternalServerErrorResponse,
   ApiServiceUnavailableResponse,
   ApiGatewayTimeoutResponse,
   ApiQuery,
 } from "@nestjs/swagger";
+import { Roles } from "../auth/core/roles.decorator";
 import { MeilisearchService } from "./meilisearch.service";
+import {
+  BulkReindexResult,
+  SearchReindexService,
+} from "./search-reindex.service";
+import { ReindexSearchDto } from "./dto/reindex-search.dto";
 import { SearchProductsQueryDto, SearchSuggestionsQueryDto } from "./dto/search-query.dto";
 import {
   SearchResultsDto,
@@ -41,7 +52,10 @@ import {
 @ApiTags("search")
 @Controller("api/v1/search")
 export class SearchController {
-  constructor(private readonly meilisearchService: MeilisearchService) {}
+  constructor(
+    private readonly meilisearchService: MeilisearchService,
+    private readonly searchReindexService?: SearchReindexService,
+  ) {}
 
   private handleSearchError(error: unknown, operation: string): never {
     if (error instanceof HttpException) {
@@ -385,6 +399,63 @@ export class SearchController {
         throw new NotFoundException(`Task '${parsedTaskId}' not found`);
       }
       this.handleSearchError(error, "Task status lookup");
+    }
+  }
+
+  @Post("reindex")
+  @Roles("admin")
+  @HttpCode(200)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: "Trigger bulk or incremental Meilisearch product reindex (Admin only)",
+    description:
+      "Reads products from PostgreSQL in batches and sends them to Meilisearch via addDocuments. Supports incremental reindexing by updatedAt and pruning deleted products.",
+  })
+  @ApiOkResponse({
+    description: "Reindex completed and Meilisearch tasks enqueued",
+  })
+  @ApiBadRequestResponse({
+    description: "Invalid reindex options (e.g., malformed `since` date)",
+  })
+  @ApiUnauthorizedResponse({
+    description: "Authentication required",
+  })
+  @ApiForbiddenResponse({
+    description: "Admin role required",
+  })
+  @ApiInternalServerErrorResponse({
+    description: "Reindex failed due to search service error",
+  })
+  async triggerReindex(
+    @Body() body: ReindexSearchDto = {},
+  ): Promise<BulkReindexResult> {
+    try {
+      if (!this.searchReindexService) {
+        throw new InternalServerErrorException(
+          "Search reindex service is not available",
+        );
+      }
+
+      let sinceDate: Date | undefined;
+      if (body.since) {
+        const parsed = new Date(body.since);
+        if (Number.isNaN(parsed.getTime())) {
+          throw new BadRequestException(
+            `Invalid 'since' timestamp: "${body.since}"`,
+          );
+        }
+        sinceDate = parsed;
+      } else if (body.mode === "incremental") {
+        sinceDate = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      }
+
+      return await this.searchReindexService.reindexProducts({
+        batchSize: body.batchSize,
+        since: sinceDate,
+        pruneDeleted: body.pruneDeleted,
+      });
+    } catch (error) {
+      this.handleSearchError(error, "Search reindex");
     }
   }
 }
