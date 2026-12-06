@@ -1,8 +1,11 @@
 import { Test, TestingModule } from "@nestjs/testing";
 import { UnauthorizedException } from "@nestjs/common";
-import { AuthService } from "./auth.service";
+import { validate } from "class-validator";
+import { AuthService, hashSessionToken } from "./auth.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { BetterAuthService } from "./better-auth.service";
+import { SignUpDto } from "./dto/sign-up.dto";
+import { ChangePasswordDto } from "./dto/change-password.dto";
 import * as bcrypt from "bcrypt";
 
 jest.mock("bcrypt", () => ({
@@ -70,14 +73,21 @@ describe("AuthService - Security Endpoints", () => {
   });
 
   describe("getUserBySessionToken", () => {
-    it("should return user for a valid non-expired session", async () => {
+    it("should look up session by SHA-256 hash and return user for a valid non-expired session", async () => {
+      const hashedMockSession = {
+        ...mockSession,
+        token: hashSessionToken(mockSession.token),
+      };
       (prismaService.session.findUnique as jest.Mock).mockResolvedValue(
-        mockSession,
+        hashedMockSession,
       );
       (prismaService.user.findUnique as jest.Mock).mockResolvedValue(mockUser);
 
       const result = await authService.getUserBySessionToken(mockSession.token);
 
+      expect(prismaService.session.findUnique).toHaveBeenCalledWith({
+        where: { token: hashSessionToken(mockSession.token) },
+      });
       expect(result).toEqual(mockUser);
       expect(prismaService.session.deleteMany).not.toHaveBeenCalled();
     });
@@ -85,6 +95,7 @@ describe("AuthService - Security Endpoints", () => {
     it("should reject and delete an expired session", async () => {
       const expiredSession = {
         ...mockSession,
+        token: hashSessionToken(mockSession.token),
         expiresAt: new Date(Date.now() - 1000),
       };
       (prismaService.session.findUnique as jest.Mock).mockResolvedValue(
@@ -113,12 +124,16 @@ describe("AuthService - Security Endpoints", () => {
   });
 
   describe("changePassword", () => {
-    it("should change password successfully with correct current password", async () => {
+    it("should change password and revoke all other sessions when currentToken is provided", async () => {
       const newPassword = "NewPassword123";
+      const currentToken = "active-session-token";
       const updatedUser = { ...mockUser, password: "new-hashed-password" };
 
       (prismaService.user.findUnique as jest.Mock).mockResolvedValue(mockUser);
       (prismaService.user.update as jest.Mock).mockResolvedValue(updatedUser);
+      (prismaService.session.deleteMany as jest.Mock).mockResolvedValue({
+        count: 2,
+      });
 
       (bcrypt.compare as jest.Mock).mockResolvedValue(true);
       (bcrypt.hash as jest.Mock).mockResolvedValue("new-hashed-password");
@@ -127,6 +142,7 @@ describe("AuthService - Security Endpoints", () => {
         mockUserId,
         "password",
         newPassword,
+        currentToken,
       );
 
       expect(prismaService.user.findUnique).toHaveBeenCalledWith({
@@ -134,7 +150,31 @@ describe("AuthService - Security Endpoints", () => {
       });
       expect(bcrypt.compare).toHaveBeenCalled();
       expect(bcrypt.hash).toHaveBeenCalledWith(newPassword, 10);
+      expect(prismaService.session.deleteMany).toHaveBeenCalledWith({
+        where: {
+          userId: mockUserId,
+          token: { not: hashSessionToken(currentToken) },
+        },
+      });
       expect(result).toEqual(updatedUser);
+    });
+
+    it("should revoke all sessions when currentToken is omitted", async () => {
+      const updatedUser = { ...mockUser, password: "new-hashed-password" };
+
+      (prismaService.user.findUnique as jest.Mock).mockResolvedValue(mockUser);
+      (prismaService.user.update as jest.Mock).mockResolvedValue(updatedUser);
+      (prismaService.session.deleteMany as jest.Mock).mockResolvedValue({
+        count: 3,
+      });
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+      (bcrypt.hash as jest.Mock).mockResolvedValue("new-hashed-password");
+
+      await authService.changePassword(mockUserId, "password", "NewPassword123");
+
+      expect(prismaService.session.deleteMany).toHaveBeenCalledWith({
+        where: { userId: mockUserId },
+      });
     });
 
     it("should throw UnauthorizedException when current password is incorrect", async () => {
@@ -208,10 +248,12 @@ describe("AuthService - Security Endpoints", () => {
   });
 
   describe("createSessionForToken", () => {
-    it("should create a new session when token has not been seen before", async () => {
-      (prismaService.session.upsert as jest.Mock).mockResolvedValue(
-        mockSession,
-      );
+    it("should store only the SHA-256 hash when creating a new session", async () => {
+      const tokenHash = hashSessionToken(mockSession.token);
+      (prismaService.session.upsert as jest.Mock).mockResolvedValue({
+        ...mockSession,
+        token: tokenHash,
+      });
 
       const result = await authService.createSessionForToken(
         mockUserId,
@@ -220,10 +262,12 @@ describe("AuthService - Security Endpoints", () => {
         mockSession.userAgent,
       );
 
+      expect(tokenHash).not.toBe(mockSession.token);
+      expect(tokenHash).toMatch(/^[a-f0-9]{64}$/);
       expect(prismaService.session.upsert).toHaveBeenCalledWith({
-        where: { token: mockSession.token },
+        where: { token: tokenHash },
         create: {
-          token: mockSession.token,
+          token: tokenHash,
           userId: mockUserId,
           expiresAt: expect.any(Date),
           ipAddress: mockSession.ipAddress,
@@ -236,12 +280,14 @@ describe("AuthService - Security Endpoints", () => {
           userId: mockUserId,
         },
       });
-      expect(result).toEqual(mockSession);
+      expect(result.token).toBe(tokenHash);
     });
 
-    it("should update an existing session when the token already exists", async () => {
+    it("should update an existing session using the SHA-256 hash", async () => {
+      const tokenHash = hashSessionToken(mockSession.token);
       const updatedSession = {
         ...mockSession,
+        token: tokenHash,
         expiresAt: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000),
       };
       (prismaService.session.upsert as jest.Mock).mockResolvedValue(
@@ -256,9 +302,9 @@ describe("AuthService - Security Endpoints", () => {
       );
 
       expect(prismaService.session.upsert).toHaveBeenCalledWith({
-        where: { token: mockSession.token },
+        where: { token: tokenHash },
         create: {
-          token: mockSession.token,
+          token: tokenHash,
           userId: mockUserId,
           expiresAt: expect.any(Date),
           ipAddress: mockSession.ipAddress,
@@ -276,19 +322,73 @@ describe("AuthService - Security Endpoints", () => {
   });
 
   describe("getUserSessions", () => {
-    it("should return all active sessions for a user", async () => {
-      const sessions = [mockSession, { ...mockSession, id: "session-id-2" }];
+    it("should return sanitized active sessions with current flag and never expose token", async () => {
+      const currentRawToken = "current-session-token";
+      const otherRawToken = "other-session-token";
+      const dbSessions = [
+        {
+          id: "session-id-1",
+          token: hashSessionToken(currentRawToken),
+          createdAt: mockSession.createdAt,
+          expiresAt: mockSession.expiresAt,
+          ipAddress: "192.168.1.1",
+          userAgent: "Chrome",
+        },
+        {
+          id: "session-id-2",
+          token: hashSessionToken(otherRawToken),
+          createdAt: mockSession.createdAt,
+          expiresAt: mockSession.expiresAt,
+          ipAddress: "10.0.0.2",
+          userAgent: "Firefox",
+        },
+      ];
 
-      (prismaService.session.findMany as jest.Mock).mockResolvedValue(sessions);
+      (prismaService.session.findMany as jest.Mock).mockResolvedValue(
+        dbSessions,
+      );
 
-      const result = await authService.getUserSessions(mockUserId);
+      const result = await authService.getUserSessions(
+        mockUserId,
+        currentRawToken,
+      );
 
       expect(prismaService.session.findMany).toHaveBeenCalledWith({
-        where: { userId: mockUserId },
+        where: {
+          userId: mockUserId,
+          expiresAt: { gt: expect.any(Date) },
+        },
+        select: {
+          id: true,
+          token: true,
+          createdAt: true,
+          expiresAt: true,
+          ipAddress: true,
+          userAgent: true,
+        },
         orderBy: { createdAt: "desc" },
       });
-      expect(result).toEqual(sessions);
-      expect(result).toHaveLength(2);
+      expect(result).toEqual([
+        {
+          id: "session-id-1",
+          createdAt: mockSession.createdAt,
+          expiresAt: mockSession.expiresAt,
+          ip: "192.168.1.1",
+          userAgent: "Chrome",
+          current: true,
+        },
+        {
+          id: "session-id-2",
+          createdAt: mockSession.createdAt,
+          expiresAt: mockSession.expiresAt,
+          ip: "10.0.0.2",
+          userAgent: "Firefox",
+          current: false,
+        },
+      ]);
+      for (const session of result) {
+        expect((session as any).token).toBeUndefined();
+      }
     });
 
     it("should return empty array when user has no sessions", async () => {
@@ -297,6 +397,36 @@ describe("AuthService - Security Endpoints", () => {
       const result = await authService.getUserSessions(mockUserId);
 
       expect(result).toEqual([]);
+    });
+  });
+
+  describe("Password minimum length validation (8+)", () => {
+    it("rejects SignUpDto passwords shorter than 8 chars and accepts 8+ chars", async () => {
+      const shortDto = Object.assign(new SignUpDto(), {
+        email: "user@example.com",
+        password: "1234567",
+      });
+      expect(await validate(shortDto)).not.toHaveLength(0);
+
+      const validDto = Object.assign(new SignUpDto(), {
+        email: "user@example.com",
+        password: "12345678",
+      });
+      expect(await validate(validDto)).toHaveLength(0);
+    });
+
+    it("rejects ChangePasswordDto newPassword shorter than 8 chars and accepts 8+ chars", async () => {
+      const shortDto = Object.assign(new ChangePasswordDto(), {
+        currentPassword: "oldpw",
+        newPassword: "short77",
+      });
+      expect(await validate(shortDto)).not.toHaveLength(0);
+
+      const validDto = Object.assign(new ChangePasswordDto(), {
+        currentPassword: "oldpw",
+        newPassword: "longenough8",
+      });
+      expect(await validate(validDto)).toHaveLength(0);
     });
   });
 
