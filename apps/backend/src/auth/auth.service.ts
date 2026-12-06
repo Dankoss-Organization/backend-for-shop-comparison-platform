@@ -6,9 +6,22 @@ import {
 import { PrismaService } from "../prisma/prisma.service";
 import { BetterAuthService } from "./better-auth.service";
 import * as bcrypt from "bcrypt";
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 
 const DEFAULT_SESSION_TTL_DAYS = Number(process.env.SESSION_TTL_DAYS ?? 30);
+
+export interface SanitizedUserSession {
+  id: string;
+  createdAt: Date;
+  expiresAt: Date;
+  ip: string | null;
+  userAgent: string | null;
+  current: boolean;
+}
+
+export function hashSessionToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
 
 @Injectable()
 export class AuthService {
@@ -85,7 +98,7 @@ export class AuthService {
     return user;
   }
 
-  /** Create or update a session record for a validated token */
+  /** Create or update a session record storing only the SHA-256 hash of the token */
   async createSessionForToken(
     userId: string,
     token: string,
@@ -93,13 +106,14 @@ export class AuthService {
     userAgent?: string,
     expiresAt?: Date,
   ) {
+    const tokenHash = hashSessionToken(token);
     const ttl =
       expiresAt ??
       new Date(Date.now() + DEFAULT_SESSION_TTL_DAYS * 24 * 60 * 60 * 1000);
     return this.prisma.session.upsert({
-      where: { token },
+      where: { token: tokenHash },
       create: {
-        token,
+        token: tokenHash,
         userId,
         expiresAt: ttl,
         ipAddress,
@@ -114,14 +128,18 @@ export class AuthService {
     });
   }
 
-  /** Revoke session by token */
+  /** Revoke session by token (comparing SHA-256 hash) */
   async revokeSession(token: string) {
-    return this.prisma.session.deleteMany({ where: { token } });
+    const tokenHash = hashSessionToken(token);
+    return this.prisma.session.deleteMany({ where: { token: tokenHash } });
   }
 
-  /** Find a user by active (non-expired) session token */
+  /** Find a user by active (non-expired) session token (comparing SHA-256 hash) */
   async getUserBySessionToken(token: string) {
-    const session = await this.prisma.session.findUnique({ where: { token } });
+    const tokenHash = hashSessionToken(token);
+    const session = await this.prisma.session.findUnique({
+      where: { token: tokenHash },
+    });
     if (!session) return null;
 
     if (!session.expiresAt || session.expiresAt.getTime() <= Date.now()) {
@@ -173,11 +191,12 @@ export class AuthService {
     return { user: this.serializeUser(user), token };
   }
 
-  /** Change user password after verifying current password */
+  /** Change user password after verifying current password and revoke all other sessions */
   async changePassword(
     userId: string,
     currentPassword: string,
     newPassword: string,
+    currentToken?: string,
   ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user || !user.password) throw new UnauthorizedException();
@@ -187,18 +206,58 @@ export class AuthService {
       throw new UnauthorizedException("Current password is incorrect");
 
     const hashed = await bcrypt.hash(newPassword, 10);
-    return this.prisma.user.update({
+    const updatedUser = await this.prisma.user.update({
       where: { id: userId },
       data: { password: hashed },
     });
+
+    const currentTokenHash = currentToken
+      ? hashSessionToken(currentToken)
+      : null;
+    await this.prisma.session.deleteMany({
+      where: currentTokenHash
+        ? { userId, token: { not: currentTokenHash } }
+        : { userId },
+    });
+
+    return updatedUser;
   }
 
-  /** Get all active sessions for a user */
-  async getUserSessions(userId: string) {
-    return this.prisma.session.findMany({
-      where: { userId },
+  /** Get all active (non-expired) sessions for a user without exposing tokens */
+  async getUserSessions(
+    userId: string,
+    currentToken?: string,
+  ): Promise<SanitizedUserSession[]> {
+    const currentTokenHash = currentToken
+      ? hashSessionToken(currentToken)
+      : null;
+
+    const sessions = await this.prisma.session.findMany({
+      where: {
+        userId,
+        expiresAt: {
+          gt: new Date(),
+        },
+      },
+      select: {
+        id: true,
+        token: true,
+        createdAt: true,
+        expiresAt: true,
+        ipAddress: true,
+        userAgent: true,
+      },
       orderBy: { createdAt: "desc" },
     });
+
+    return sessions.map((session) => ({
+      id: session.id,
+      createdAt: session.createdAt,
+      expiresAt: session.expiresAt,
+      ip: session.ipAddress ?? null,
+      userAgent: session.userAgent ?? null,
+      current: currentTokenHash !== null && session.token === currentTokenHash,
+    }));
   }
 
   /** Delete a specific session by id */
