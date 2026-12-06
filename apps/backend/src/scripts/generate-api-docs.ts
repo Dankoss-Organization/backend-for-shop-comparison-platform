@@ -1,16 +1,23 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-if (!process.env.DATABASE_URL && !process.env.DATABASE_TEST_URL) {
-  process.env.DATABASE_URL =
-    "postgresql://postgres:postgres@localhost:5432/shop_comparison";
-}
-
 import { NestFactory } from "@nestjs/core";
-import { AppModule } from "../app.module";
 import { ApiDocumentationService } from "../shared/api-documentation.service";
 
 async function generateApiDocs() {
+  // Set safe offline defaults BEFORE dynamically loading AppModule so static
+  // OpenAPI doc generation works in CI without live DB/Redis/Auth/Meilisearch.
+  if (!process.env.APP_ENV && !process.env.NODE_ENV) {
+    process.env.APP_ENV = "test";
+  }
+  if (!process.env.DATABASE_URL && !process.env.DATABASE_TEST_URL) {
+    process.env.DATABASE_URL =
+      "postgresql://postgres:postgres@localhost:5432/shop_comparison";
+  }
+  if (!process.env.BETTER_AUTH_API_URL) {
+    process.env.BETTER_AUTH_API_URL = "http://localhost:3000/api/auth/introspect";
+  }
+
+  const { AppModule } = await import("../app.module");
   const app = await NestFactory.create(AppModule, { logger: false });
 
   ApiDocumentationService.configure(app);
