@@ -59,10 +59,10 @@ This keeps indexing off the request path and avoids coupling search latency to d
 
 The Search module currently relies on a small set of environment variables.
 
-| Variable                 | Required | Default                                      | Purpose                                                                                         |
-| ------------------------ | -------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `MEILISEARCH_HOST`       | No       | `http://127.0.0.1:7700` in local development | Meilisearch base URL. If unset, the service logs a warning and uses the local fallback.         |
-| `MEILISEARCH_API_KEY`    | No       | unset                                        | API key used when the Meilisearch instance is protected.                                        |
+| Variable                        | Required | Default                                      | Purpose                                                                                         |
+| ------------------------------- | -------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `MEILISEARCH_HOST`              | No       | `http://127.0.0.1:7700` in local development | Meilisearch base URL. If unset, the service logs a warning and uses the local fallback.         |
+| `MEILISEARCH_API_KEY`           | No       | unset                                        | API key used when the Meilisearch instance is protected.                                        |
 | `MEILISEARCH_INDEX_NAME`        | No       | `products`                                   | Target index name used by the service and worker.                                               |
 | `APP_ENV` / `NODE_ENV`          | No       | unset                                        | If either resolves to `test`, the service disables Meilisearch initialization and client calls. |
 | `SEARCH_REINDEX_CRON`           | No       | `0 4 * * *`                                  | Cron schedule (UTC) for the automatic daily incremental reindex after the parser run.           |
