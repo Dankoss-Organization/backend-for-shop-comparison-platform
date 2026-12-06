@@ -9,6 +9,35 @@ import {
   MeilisearchIndexStats,
 } from "./types/meilisearch.types";
 
+export const MEILISEARCH_INDEX_SETTINGS: MeilisearchSDK.Settings = {
+  searchableAttributes: [
+    "canonicalName",
+    "brand",
+    "description",
+    "category",
+  ],
+  filterableAttributes: [
+    "category",
+    "categoryId",
+    "brand",
+    "storeNames",
+    "bestPrice",
+    "discountPercent",
+    "currency",
+  ],
+  sortableAttributes: ["bestPrice", "discountPercent", "updatedAt"],
+  typoTolerance: {
+    enabled: true,
+    minWordSizeForTypos: {
+      oneTypo: 5,
+      twoTypos: 9,
+    },
+  },
+  pagination: {
+    maxTotalHits: 10000,
+  },
+};
+
 @Injectable()
 export class MeilisearchService implements OnModuleInit {
   private readonly logger = new Logger(MeilisearchService.name);
@@ -53,9 +82,11 @@ export class MeilisearchService implements OnModuleInit {
   }
 
   /**
-   * Initialize the products index with proper settings
+   * Initialize the products index and apply searchable/filterable/sortable settings.
    */
-  private async initializeIndex(): Promise<void> {
+  async initializeIndex(): Promise<void> {
+    if (this.disabled || !this.client) return;
+
     try {
       // Check if index exists, if not create it
       const indexes = await this.client.getIndexes();
@@ -73,33 +104,7 @@ export class MeilisearchService implements OnModuleInit {
       const index = this.client.index(this.indexName);
 
       // Configure index settings for optimal search
-      await index.updateSettings({
-        searchableAttributes: [
-          "canonicalName",
-          "brand",
-          "description",
-          "category",
-        ],
-        filterableAttributes: [
-          "category",
-          "categoryId",
-          "brand",
-          "storeNames",
-          "bestPrice",
-          "currency",
-        ],
-        sortableAttributes: ["bestPrice", "discountPercent", "updatedAt"],
-        typoTolerance: {
-          enabled: true,
-          minWordSizeForTypos: {
-            oneTypo: 5,
-            twoTypos: 9,
-          },
-        },
-        pagination: {
-          maxTotalHits: 10000,
-        },
-      });
+      await index.updateSettings(MEILISEARCH_INDEX_SETTINGS);
 
       this.logger.log(`Index "${this.indexName}" initialized successfully`);
     } catch (error) {
@@ -214,6 +219,91 @@ export class MeilisearchService implements OnModuleInit {
       const errorMsg = error instanceof Error ? error.message : String(error);
       const errorStack = error instanceof Error ? error.stack : undefined;
       this.logger.error(`Failed to delete product: ${errorMsg}`, errorStack);
+      throw error;
+    }
+  }
+
+  /**
+   * Delete multiple products from index in batches
+   */
+  async deleteProducts(
+    productIds: string[],
+    batchSize = 1000,
+  ): Promise<IndexationTask[]> {
+    if (productIds.length === 0) {
+      return [];
+    }
+
+    const normalizedBatchSize = Math.max(1, Math.min(5000, Math.floor(batchSize)));
+    const index = this.client.index(this.indexName);
+    const tasks: IndexationTask[] = [];
+
+    try {
+      for (let offset = 0; offset < productIds.length; offset += normalizedBatchSize) {
+        const chunk = productIds.slice(offset, offset + normalizedBatchSize);
+        const task = await index.deleteDocuments(chunk);
+        tasks.push({
+          taskUid: task.taskUid,
+          indexUid: task.indexUid,
+          status: task.status as any,
+          type: task.type as any,
+          enqueuedAt:
+            task.enqueuedAt instanceof Date
+              ? task.enqueuedAt.toISOString()
+              : String(task.enqueuedAt),
+        } as unknown as IndexationTask);
+      }
+
+      this.logger.debug(
+        `Enqueued deletion of ${productIds.length} products from index "${this.indexName}"`,
+      );
+      return tasks;
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      const errorStack = error instanceof Error ? error.stack : undefined;
+      this.logger.error(`Failed to delete products: ${errorMsg}`, errorStack);
+      throw error;
+    }
+  }
+
+  /**
+   * Fetch all document IDs currently stored in the index (for stale document pruning)
+   */
+  async getAllIndexedDocumentIds(batchSize = 1000): Promise<string[]> {
+    const normalizedBatchSize = Math.max(1, Math.min(5000, Math.floor(batchSize)));
+    const index = this.client.index(this.indexName);
+    const ids: string[] = [];
+    let offset = 0;
+
+    try {
+      while (true) {
+        const response = await index.getDocuments<{ id: string }>({
+          fields: ["id"],
+          limit: normalizedBatchSize,
+          offset,
+        });
+
+        const results = response.results ?? [];
+        for (const doc of results) {
+          if (typeof doc.id === "string" && doc.id.length > 0) {
+            ids.push(doc.id);
+          }
+        }
+
+        if (results.length < normalizedBatchSize) {
+          break;
+        }
+        offset += results.length;
+      }
+
+      return ids;
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      const errorStack = error instanceof Error ? error.stack : undefined;
+      this.logger.error(
+        `Failed to fetch indexed document IDs: ${errorMsg}`,
+        errorStack,
+      );
       throw error;
     }
   }
