@@ -8,6 +8,10 @@ import { Prisma } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { WINSTON_MODULE_PROVIDER } from "nest-winston";
 import { Logger } from "winston";
+import {
+  buildUniqueCategorySlug,
+  toCategorySlug as generateCategorySlug,
+} from "./category-slug.util";
 
 type OffersSort = "price" | "discount" | "updated";
 type ProductsSort =
@@ -925,8 +929,13 @@ export class ProductsService {
     }
 
     const nodesById = new Map<string, CategoryTreeNode>();
+    const usedSlugs = new Set<string>();
     for (const category of categories) {
-      const slug = this.toCategorySlug(category.name);
+      const persistedSlug = category.slug?.trim();
+      const slug =
+        persistedSlug && !usedSlugs.has(persistedSlug)
+          ? (usedSlugs.add(persistedSlug), persistedSlug)
+          : buildUniqueCategorySlug(category.name, usedSlugs);
       nodesById.set(category.id, {
         id: category.id,
         slug,
@@ -957,14 +966,7 @@ export class ProductsService {
   }
 
   private toCategorySlug(name: string): string {
-    const normalized = name
-      .normalize("NFKD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "");
-
-    return normalized || "category";
+    return generateCategorySlug(name);
   }
 
   private buildCategoryThumbnailUrl(slug: string): string {

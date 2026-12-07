@@ -255,6 +255,7 @@ model PriceHistory {
 model ProductCategory {
   id            String            @id @default(uuid())
   name          String
+  slug          String            @unique @default("")
   parentId      String?           @map("parent_id")
   allergens     Allergen[]
   diets         Diet[]
