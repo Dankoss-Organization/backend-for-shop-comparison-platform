@@ -61,12 +61,14 @@ describe("AuthController - Security Endpoints", () => {
       const result = await authController.changePassword(
         mockUser,
         changePasswordDto,
+        { headers: { authorization: "Bearer current-token" } },
       );
 
       expect(authService.changePassword).toHaveBeenCalledWith(
         mockUserId,
         changePasswordDto.currentPassword,
         changePasswordDto.newPassword,
+        "current-token",
       );
       expect(result).toEqual({ message: "Password changed successfully" });
     });
@@ -96,9 +98,14 @@ describe("AuthController - Security Endpoints", () => {
 
       (authService.getUserSessions as jest.Mock).mockResolvedValue(sessions);
 
-      const result = await authController.getSessions(mockUser);
+      const result = await authController.getSessions(mockUser, {
+        headers: { authorization: "Bearer current-token" },
+      });
 
-      expect(authService.getUserSessions).toHaveBeenCalledWith(mockUserId);
+      expect(authService.getUserSessions).toHaveBeenCalledWith(
+        mockUserId,
+        "current-token",
+      );
       expect(result).toEqual({ sessions });
       expect(result.sessions).toHaveLength(2);
     });

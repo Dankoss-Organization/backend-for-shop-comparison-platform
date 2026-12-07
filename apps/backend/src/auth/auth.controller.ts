@@ -33,6 +33,22 @@ export class AuthController {
     };
   }
 
+  private extractToken(req?: any): string | undefined {
+    if (!req) return undefined;
+
+    const authHeader = req.headers?.authorization || req.headers?.Authorization;
+    if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+      const token = authHeader.slice(7).trim();
+      if (token) return token;
+    }
+
+    if (req.cookies) {
+      return req.cookies["auth_token"] || req.cookies["token"] || undefined;
+    }
+
+    return undefined;
+  }
+
   // Sign up with email/password
   @Public()
   @Post("/signup")
@@ -98,12 +114,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   async logout(@Req() req: any) {
-    const authHeader = req.headers?.authorization || req.headers?.Authorization;
-    let token: string | undefined;
-    if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-      token = authHeader.slice(7).trim();
-    }
-
+    const token = this.extractToken(req);
     if (token) await this.authService.revokeSession(token);
   }
 
@@ -111,11 +122,17 @@ export class AuthController {
   @Put("/change-password")
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
-  async changePassword(@GetUser() user: any, @Body() body: ChangePasswordDto) {
+  async changePassword(
+    @GetUser() user: any,
+    @Body() body: ChangePasswordDto,
+    @Req() req?: any,
+  ) {
+    const currentToken = this.extractToken(req);
     await this.authService.changePassword(
       user.id,
       body.currentPassword,
       body.newPassword,
+      currentToken,
     );
     return { message: "Password changed successfully" };
   }
@@ -124,8 +141,12 @@ export class AuthController {
   @Get("/sessions")
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
-  async getSessions(@GetUser() user: any) {
-    const sessions = await this.authService.getUserSessions(user.id);
+  async getSessions(@GetUser() user: any, @Req() req?: any) {
+    const currentToken = this.extractToken(req);
+    const sessions = await this.authService.getUserSessions(
+      user.id,
+      currentToken,
+    );
     return { sessions };
   }
 
