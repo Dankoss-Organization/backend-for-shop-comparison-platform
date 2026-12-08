@@ -26,6 +26,7 @@ import {
   ApiGatewayTimeoutResponse,
   ApiQuery,
 } from "@nestjs/swagger";
+import { Throttle } from "@nestjs/throttler";
 import { Roles } from "../auth/core/roles.decorator";
 import { MeilisearchService } from "./meilisearch.service";
 import {
@@ -105,6 +106,7 @@ export class SearchController {
   }
 
   @Get()
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @HttpCode(200)
   @ApiOperation({
     summary: "Search products",
@@ -170,6 +172,7 @@ export class SearchController {
   }
 
   @Get("advanced")
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @HttpCode(200)
   @ApiOperation({
     summary: "Advanced product search",
@@ -263,6 +266,7 @@ export class SearchController {
   }
 
   @Get("suggestions")
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @HttpCode(200)
   @ApiOperation({
     summary: "Get search suggestions (autocomplete)",
@@ -404,6 +408,7 @@ export class SearchController {
 
   @Post("reindex")
   @Roles("admin")
+  @Throttle({ default: { limit: 2, ttl: 60_000 } })
   @HttpCode(200)
   @ApiBearerAuth()
   @ApiOperation({

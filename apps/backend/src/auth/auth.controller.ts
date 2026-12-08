@@ -12,6 +12,7 @@ import {
   UseGuards,
   UnauthorizedException,
 } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import { AuthService } from "./auth.service";
 import { GetUser } from "./core/get-user.decorator";
 import { JwtAuthGuard } from "./guards/jwt-auth.guard";
@@ -51,6 +52,7 @@ export class AuthController {
 
   // Sign up with email/password
   @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post("/signup")
   @HttpCode(HttpStatus.CREATED)
   async signUp(@Body() body: SignUpDto) {
@@ -64,6 +66,7 @@ export class AuthController {
 
   // Sign in with email/password -> returns a session token
   @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post("/signin")
   @HttpCode(HttpStatus.OK)
   async signIn(@Req() req: any, @Body() body: SignInDto) {
@@ -80,6 +83,7 @@ export class AuthController {
 
   // Verify a bearer token and create a session
   @Public()
+  @Throttle({ default: { limit: 15, ttl: 60_000 } })
   @Post("/verify")
   @HttpCode(HttpStatus.OK)
   async verify(@Req() req: any) {
@@ -121,6 +125,7 @@ export class AuthController {
   // Change password with verification of current password
   @Put("/change-password")
   @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
   async changePassword(
     @GetUser() user: any,

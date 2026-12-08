@@ -1,4 +1,5 @@
 import { Body, Controller, Inject, Post } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import { WINSTON_MODULE_PROVIDER } from "nest-winston";
 import { Logger } from "winston";
 import { CartOptimizationEvaluatorService } from "./cart-optimization.evaluator.service";
@@ -14,6 +15,7 @@ export class CartOptimizationController {
   ) {}
 
   @Post("optimize")
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async optimize(@Body() payload: any) {
     const itemCount = Array.isArray(payload?.cartItems)
       ? payload.cartItems.length
