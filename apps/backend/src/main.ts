@@ -3,20 +3,34 @@ dotenv.config();
 import { NestFactory } from "@nestjs/core";
 import { ValidationPipe } from "@nestjs/common";
 import { WINSTON_MODULE_NEST_PROVIDER } from "nest-winston";
+import helmet from "helmet";
+import cookieParser from "cookie-parser";
 import { AppModule } from "./app.module";
 import { ApiDocumentationService } from "./shared/api-documentation.service";
+import {
+  buildHelmetOptions,
+  isProductionEnvironment,
+  resolveCorsOrigins,
+} from "./shared/security.config";
 import { AuthGuard } from "./auth/guards/auth.guard";
 import { RolesGuard } from "./auth/guards/roles.guard";
-import cookieParser from "cookie-parser";
 
 async function bootstrap() {
+  const isProd = isProductionEnvironment();
+  const corsOrigins = resolveCorsOrigins();
+  const swaggerEnabled = !isProd || process.env.ENABLE_SWAGGER === "true";
+
   const app = await NestFactory.create(AppModule, {
     bufferLogs: true,
   });
 
   app.useLogger(app.get(WINSTON_MODULE_NEST_PROVIDER));
 
-  ApiDocumentationService.configure(app);
+  app.use(helmet(buildHelmetOptions(swaggerEnabled)));
+
+  if (swaggerEnabled) {
+    ApiDocumentationService.configure(app);
+  }
 
   app.use(cookieParser());
 
@@ -28,7 +42,7 @@ async function bootstrap() {
   );
 
   app.enableCors({
-    origin: process.env.CLIENT_URL,
+    origin: corsOrigins,
     credentials: true,
   });
 
