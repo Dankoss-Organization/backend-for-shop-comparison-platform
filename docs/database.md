@@ -24,3 +24,21 @@ To guarantee every category always has a valid, unique URL slug regardless of wh
 - **Parser behavior:** The parser does **not** need to compute or pass `slug` when inserting into `pr_categories`. Leaving `slug` omitted, `NULL`, or empty triggers automatic generation.
 - **Backend behavior:** `ProductsService` reads the persisted `pr_categories.slug` column directly when resolving `/api/v1/categories/:categorySlug`, `/products`, and `/facets`, falling back to the TypeScript transliteration helper only if a slug is absent in mocked unit tests.
 - **Backfill:** Migration `20261207114500_add_unique_slug_to_product_categories` backfills unique slugs for all pre-existing rows before applying `NOT NULL` and the unique index.
+
+## Database Seeding Safety (`prisma/seed.ts`)
+
+`prisma/seed.ts` runs `clearDatabase()` before inserting fixture data, deleting all rows from every table (including `users`).
+
+To prevent accidental wipes of shared, staging, or production databases (such as Neon), `prisma/seed-guard.ts` enforces the following rules before connecting or clearing any data:
+
+1. `APP_ENV` (or fallback `NODE_ENV`) **must** be `development` or `test`.
+2. The hostname parsed from `DATABASE_URL` (or `DATABASE_TEST_URL`) **must** be local (`localhost`, `127.0.0.1`, `::1`, `host.docker.internal`) or a single-label Docker Compose service name (e.g. `postgres`, `db`).
+3. If either condition is not met, seeding exits immediately with an explicit error message explaining why it refused.
+
+### Intentional Remote Override
+
+If you explicitly want to wipe and re-seed a remote/non-local database, set `SEED_ALLOW_REMOTE=true`:
+
+```bash
+SEED_ALLOW_REMOTE=true npx prisma db seed
+```
