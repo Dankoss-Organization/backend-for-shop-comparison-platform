@@ -2,6 +2,7 @@ import { config } from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
+import { assertSafeSeedTarget } from './seed-guard';
 
 const envFile = process.env.ENV_FILE ?? '.env';
 config({ path: envFile });
@@ -10,6 +11,12 @@ const databaseUrl = process.env.DATABASE_URL ?? process.env.DATABASE_TEST_URL;
 
 if (!databaseUrl) {
   throw new Error('DATABASE_URL (or DATABASE_TEST_URL) is not defined in environment variables.');
+}
+
+assertSafeSeedTarget(databaseUrl, process.env);
+
+if (process.env.SEED_ALLOW_REMOTE === 'true') {
+  console.warn('⚠️ SEED_ALLOW_REMOTE=true is set — bypassing local-only seed safety guard.');
 }
 
 const pool = new Pool({ connectionString: databaseUrl });
