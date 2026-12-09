@@ -1,5 +1,7 @@
 import { Module } from "@nestjs/common";
+import { APP_GUARD } from "@nestjs/core";
 import { ServeStaticModule } from "@nestjs/serve-static";
+import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
 import { join } from "path";
 import { AppController } from "./app.controller";
 import { AppService } from "./app.service";
@@ -20,12 +22,30 @@ const envFilePath =
     ? [".env.test", ".env", "../../.env.test", "../../.env"]
     : [".env", ".env.test", "../../.env", "../../.env.test"];
 
+const parsedThrottleTtl = Number(process.env.THROTTLE_TTL_MS ?? 60_000);
+const parsedThrottleLimit = Number(process.env.THROTTLE_LIMIT ?? 100);
+const throttleTtl =
+  Number.isFinite(parsedThrottleTtl) && parsedThrottleTtl > 0
+    ? parsedThrottleTtl
+    : 60_000;
+const throttleLimit =
+  Number.isFinite(parsedThrottleLimit) && parsedThrottleLimit > 0
+    ? parsedThrottleLimit
+    : 100;
+
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath,
     }),
+    ThrottlerModule.forRoot([
+      {
+        name: "default",
+        ttl: throttleTtl,
+        limit: throttleLimit,
+      },
+    ]),
     ServeStaticModule.forRoot({
       rootPath: join(process.cwd(), "uploads"),
       serveRoot: "/uploads",
@@ -44,6 +64,12 @@ const envFilePath =
     UsersModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
+  ],
 })
 export class AppModule {}
