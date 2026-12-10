@@ -53,6 +53,9 @@ export class CartOptimizationPrismaService {
 
         for (const o of matching) {
           const storeAny = o.store as any;
+          const regularUnitPrice = Number(o.currentPrice);
+          const effectiveUnitPrice = Number(o.discountPrice ?? o.currentPrice);
+
           candidates.push({
             itemId: cartItem.itemId,
             productId: cartItem.productId,
@@ -68,7 +71,8 @@ export class CartOptimizationPrismaService {
             deliveryBaseFee: Number(storeAny.deliveryBaseFee) || 30,
             deliveryFeePerKm: Number(storeAny.deliveryFeePerKm) || 0,
             pickupRadiusKm: storeAny.pickupRadiusKm ?? null,
-            unitPrice: Number(o.currentPrice),
+            unitPrice: effectiveUnitPrice,
+            regularUnitPrice,
           });
         }
       }

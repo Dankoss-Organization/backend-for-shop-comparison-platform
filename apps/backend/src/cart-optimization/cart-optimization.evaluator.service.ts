@@ -297,7 +297,15 @@ export class CartOptimizationEvaluatorService {
     quote: CartOptimizationStoreQuote,
   ): void {
     const quantity = cartItem.quantity;
-    const lineTotal = this.roundMoney(offer.unitPrice * quantity);
+    const effectiveUnitPrice = this.roundMoney(offer.unitPrice);
+    const regularUnitPrice = this.roundMoney(
+      offer.regularUnitPrice ?? offer.unitPrice,
+    );
+    const effectiveLineTotal = this.roundMoney(effectiveUnitPrice * quantity);
+    const regularLineTotal = this.roundMoney(regularUnitPrice * quantity);
+    const lineSavings = this.roundMoney(
+      Math.max(0, regularLineTotal - effectiveLineTotal),
+    );
 
     state.itemAllocations.push({
       itemId: cartItem.itemId,
@@ -306,17 +314,24 @@ export class CartOptimizationEvaluatorService {
       storeId: offer.storeId,
       storeName: offer.storeName,
       selectedStoreId: cartItem.selectedStoreId,
-      unitPrice: offer.unitPrice,
-      lineTotal,
+      unitPrice: effectiveUnitPrice,
+      regularUnitPrice,
+      effectiveUnitPrice,
+      lineTotal: effectiveLineTotal,
+      regularLineTotal,
+      effectiveLineTotal,
+      lineSavings,
       isLocked: cartItem.isLocked,
     });
 
-    state.itemsCost = this.roundMoney(state.itemsCost + lineTotal);
+    state.itemsCost = this.roundMoney(state.itemsCost + effectiveLineTotal);
 
     const bucket = state.storeBuckets.get(offer.storeId);
     if (bucket) {
       bucket.itemIds.push(cartItem.itemId);
-      bucket.itemsTotal = this.roundMoney(bucket.itemsTotal + lineTotal);
+      bucket.itemsTotal = this.roundMoney(
+        bucket.itemsTotal + effectiveLineTotal,
+      );
       return;
     }
 
@@ -326,7 +341,7 @@ export class CartOptimizationEvaluatorService {
       location: offer.location,
       quote,
       itemIds: [cartItem.itemId],
-      itemsTotal: lineTotal,
+      itemsTotal: effectiveLineTotal,
     });
   }
 
