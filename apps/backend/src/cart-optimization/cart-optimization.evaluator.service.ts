@@ -203,6 +203,14 @@ export class CartOptimizationEvaluatorService {
     return state;
   }
 
+  /**
+   * Polynomial O(S^2 * n) store-set evaluation:
+   * Iterates over allowed store sets (single stores and pairs, plus any locked
+   * stores) and greedily assigns each unlocked item to the cheapest available
+   * store in the set. Because delivery cost, store count, and store distance
+   * depend only on the store set, cheapest-per-item assignment is exact for
+   * cheapest, closest, and optimal scenarios within each store set.
+   */
   private searchBestAssignments(input: {
     orderedItems: Array<{
       cartItem: CartOptimizationEvaluationInput["request"]["cartItems"][number];
@@ -217,52 +225,131 @@ export class CartOptimizationEvaluatorService {
     closest: AssignmentState | null;
     optimal: AssignmentState | null;
   } {
+    if (input.orderedItems.length === 0) {
+      return { cheapest: null, closest: null, optimal: null };
+    }
+
+    const lockedStoreIds = new Set<string>();
+    const unlockedStoreSet = new Set<string>();
+
+    const indexedItems = input.orderedItems.map(({ cartItem, choices }) => {
+      const choicesByStore = new Map<string, CandidateChoice>();
+
+      for (const choice of choices) {
+        const existing = choicesByStore.get(choice.offer.storeId);
+        if (
+          !existing ||
+          choice.offer.unitPrice < existing.offer.unitPrice ||
+          (choice.offer.unitPrice === existing.offer.unitPrice &&
+            choice.quote.distanceKm < existing.quote.distanceKm)
+        ) {
+          choicesByStore.set(choice.offer.storeId, choice);
+        }
+      }
+
+      if (cartItem.isLocked) {
+        lockedStoreIds.add(cartItem.selectedStoreId);
+      } else {
+        for (const storeId of choicesByStore.keys()) {
+          unlockedStoreSet.add(storeId);
+        }
+      }
+
+      return { cartItem, choicesByStore };
+    });
+
+    // Verify every locked item has an available offer in its locked store
+    for (const { cartItem, choicesByStore } of indexedItems) {
+      if (cartItem.isLocked && !choicesByStore.has(cartItem.selectedStoreId)) {
+        return { cheapest: null, closest: null, optimal: null };
+      }
+    }
+
+    const lockedList = [...lockedStoreIds];
+    const extraCandidates = [...unlockedStoreSet].filter(
+      (storeId) => !lockedStoreIds.has(storeId),
+    );
+    const extraSlots = Math.max(0, input.maxStoreCount - lockedList.length);
+
+    const storeSets: string[][] = [];
+    if (lockedList.length > 0) {
+      storeSets.push(lockedList);
+    }
+
+    if (extraSlots >= 1) {
+      for (let i = 0; i < extraCandidates.length; i += 1) {
+        storeSets.push([...lockedList, extraCandidates[i]]);
+      }
+    }
+
+    if (extraSlots >= 2) {
+      for (let i = 0; i < extraCandidates.length; i += 1) {
+        for (let j = i + 1; j < extraCandidates.length; j += 1) {
+          storeSets.push([...lockedList, extraCandidates[i], extraCandidates[j]]);
+        }
+      }
+    }
+
     let cheapest: AssignmentState | null = null;
     let closest: AssignmentState | null = null;
     let optimal: AssignmentState | null = null;
 
-    const dfs = (index: number, state: AssignmentState) => {
-      if (state.storeBuckets.size > input.maxStoreCount) {
-        return;
-      }
+    for (const storeSet of storeSets) {
+      const state: AssignmentState = {
+        itemAllocations: [],
+        storeBuckets: new Map(),
+        itemsCost: 0,
+      };
 
-      if (index >= input.orderedItems.length) {
-        if (state.itemAllocations.length === 0) {
-          return;
+      let feasible = true;
+      for (const { cartItem, choicesByStore } of indexedItems) {
+        let bestChoice: CandidateChoice | undefined;
+
+        if (cartItem.isLocked) {
+          bestChoice = choicesByStore.get(cartItem.selectedStoreId);
+        } else {
+          for (const storeId of storeSet) {
+            const candidate = choicesByStore.get(storeId);
+            if (!candidate) {
+              continue;
+            }
+
+            if (
+              !bestChoice ||
+              candidate.offer.unitPrice < bestChoice.offer.unitPrice ||
+              (candidate.offer.unitPrice === bestChoice.offer.unitPrice &&
+                candidate.quote.distanceKm < bestChoice.quote.distanceKm) ||
+              (candidate.offer.unitPrice === bestChoice.offer.unitPrice &&
+                candidate.quote.distanceKm === bestChoice.quote.distanceKm &&
+                candidate.offer.storeId === cartItem.selectedStoreId)
+            ) {
+              bestChoice = candidate;
+            }
+          }
         }
 
-        cheapest = this.pickBetter(cheapest, state, (left, right) =>
-          this.compareCheapest(left, right),
-        );
-        closest = this.pickBetter(closest, state, (left, right) =>
-          this.compareClosest(left, right),
-        );
-        optimal = this.pickBetter(optimal, state, (left, right) =>
-          this.compareOptimal(left, right),
-        );
-        return;
+        if (!bestChoice) {
+          feasible = false;
+          break;
+        }
+
+        this.addAllocation(state, cartItem, bestChoice.offer, bestChoice.quote);
       }
 
-      const current = input.orderedItems[index];
-      const cartItem = current.cartItem;
-      const choices = current.choices.filter(
-        (choice) =>
-          !cartItem.isLocked ||
-          choice.offer.storeId === cartItem.selectedStoreId,
+      if (!feasible || state.itemAllocations.length === 0) {
+        continue;
+      }
+
+      cheapest = this.pickBetter(cheapest, state, (left, right) =>
+        this.compareCheapest(left, right),
       );
-
-      for (const choice of choices) {
-        const nextState = this.cloneState(state);
-        this.addAllocation(nextState, cartItem, choice.offer, choice.quote);
-        dfs(index + 1, nextState);
-      }
-    };
-
-    dfs(0, {
-      itemAllocations: [],
-      storeBuckets: new Map(),
-      itemsCost: 0,
-    });
+      closest = this.pickBetter(closest, state, (left, right) =>
+        this.compareClosest(left, right),
+      );
+      optimal = this.pickBetter(optimal, state, (left, right) =>
+        this.compareOptimal(left, right),
+      );
+    }
 
     return { cheapest, closest, optimal };
   }
