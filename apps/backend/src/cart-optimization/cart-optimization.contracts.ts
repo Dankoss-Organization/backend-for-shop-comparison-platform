@@ -39,6 +39,7 @@ export interface CartOptimizationOfferCandidate extends CartOptimizationStorePri
   productId: string;
   quantity: number;
   unitPrice: number;
+  regularUnitPrice?: number;
 }
 
 export interface CartOptimizationEvaluationInput {
@@ -54,7 +55,12 @@ export interface CartOptimizationItemAllocation {
   storeName?: string;
   selectedStoreId: string;
   unitPrice: number;
+  regularUnitPrice: number;
+  effectiveUnitPrice: number;
   lineTotal: number;
+  regularLineTotal: number;
+  effectiveLineTotal: number;
+  lineSavings: number;
   isLocked: boolean;
 }
 
