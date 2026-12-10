@@ -63,6 +63,39 @@ describe('Cart Optimization (e2e)', () => {
 
     expect(typeof res.body.baseline.totalCost).toBe('number');
   });
+
+  it('/api/v1/cart/optimize (POST) returns 400 (never 500) for missing or invalid payload', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/cart/optimize')
+      .send({})
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/cart/optimize')
+      .send({
+        userLocation: { lat: 120, lng: 30.5234 },
+        fulfillmentType: 'delivery',
+        cartItems: [
+          { itemId: 'i1', productId: 'p1', quantity: 0, selectedStoreId: 'store-A', isLocked: false },
+        ],
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/cart/optimize')
+      .send({
+        userLocation: { lat: 50.4501, lng: 30.5234 },
+        fulfillmentType: 'delivery',
+        cartItems: Array.from({ length: 51 }, (_, idx) => ({
+          itemId: `i-${idx}`,
+          productId: `p-${idx}`,
+          quantity: 1,
+          selectedStoreId: 'store-A',
+          isLocked: false,
+        })),
+      })
+      .expect(400);
+  });
 });
 
 export {};
