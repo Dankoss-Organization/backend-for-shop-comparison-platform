@@ -1,9 +1,18 @@
-import { Body, Controller, Inject, Post } from "@nestjs/common";
+import {
+  Body,
+  Controller,
+  Inject,
+  Post,
+  UsePipes,
+  ValidationPipe,
+} from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
 import { WINSTON_MODULE_PROVIDER } from "nest-winston";
 import { Logger } from "winston";
+import { Public } from "../auth/core/public.decorator";
 import { CartOptimizationEvaluatorService } from "./cart-optimization.evaluator.service";
 import { CartOptimizationPrismaService } from "./cart-optimization.prisma.service";
+import { OptimizeCartDto } from "./dto/optimize-cart.dto";
 
 @Controller("api/v1/cart")
 export class CartOptimizationController {
@@ -14,17 +23,23 @@ export class CartOptimizationController {
     private readonly logger: Logger,
   ) {}
 
+  @Public()
   @Post("optimize")
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  async optimize(@Body() payload: any) {
-    const itemCount = Array.isArray(payload?.cartItems)
-      ? payload.cartItems.length
-      : 0;
+  @UsePipes(
+    new ValidationPipe({
+      whitelist: true,
+      transform: true,
+      forbidNonWhitelisted: true,
+    }),
+  )
+  async optimize(@Body() payload: OptimizeCartDto) {
+    const itemCount = payload.cartItems.length;
 
     this.logger.info("Cart optimization request received", {
       service: CartOptimizationController.name,
       itemCount,
-      fulfillmentType: payload?.fulfillmentType,
+      fulfillmentType: payload.fulfillmentType,
     });
 
     const evaluationInput =
@@ -34,7 +49,7 @@ export class CartOptimizationController {
     this.logger.info("Cart optimization request completed", {
       service: CartOptimizationController.name,
       itemCount,
-      fulfillmentType: payload?.fulfillmentType,
+      fulfillmentType: payload.fulfillmentType,
     });
 
     return response;
